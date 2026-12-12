@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Календарь{% endblock %}
+{% block content %}
+<a href="/" class="btn btn-outline-secondary btn-sm mb-3">← К реестру</a>
+<h2 class="mb-3">Календарь активностей</h2>
+<table class="table table-striped">
+    <thead><tr><th>Процесс</th><th>Активность</th><th>Ответственный</th><th>Периодичность</th></tr></thead>
+    <tbody>
+        {% for r in rows %}
+        <tr>
+                <td>{{ r.process_name }}</td>
+                <td>{{ r.activity }}</td>
+                <td>{{ r.owner }}</td>
+                <td>{{ r.frequency }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="4" class="text-muted">Данных пока нет.</td></tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}

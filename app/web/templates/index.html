@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card mb-4"><div class="card-body">
+    <h5>Вопрос по документам</h5>
+    <div class="input-group mb-2">
+        <input id="question" class="form-control" placeholder="Например: какая версия инструкции действует сейчас?">
+        <button id="ask" class="btn btn-primary">Спросить</button>
+    </div>
+    <div id="state" class="text-muted small"></div>
+    <pre id="answer" class="mt-2 answer-pre" style="display:none;"></pre>
+    <div id="sources" class="mt-2 small"></div>
+</div></div>
+
+<h2 class="mb-3">Реестр документов</h2>
+<table class="table table-striped table-hover">
+    <thead>
+        <tr><th>Код</th><th>Название</th><th>Тип</th><th>Статус</th><th>Дата ввода</th><th>Владелец</th></tr>
+    </thead>
+    <tbody>
+        {% for d in documents %}
+        <tr class="clickable" onclick="location.href='/document/{{ d.id }}'">
+            <td>{{ d.code or "—" }}</td>
+            <td><a href="/document/{{ d.id }}">{{ d.title or d.file_name }}</a></td>
+            <td>{{ d.document_type or "—" }}</td>
+            <td>
+                <span class="badge text-bg-{{ 'danger' if d.status == 'утратил силу' else 'success' }}">{{ d.status or "—" }}</span>
+            </td>
+            <td>{{ d.effective_date.strftime("%d.%m.%Y") if d.effective_date else "—" }}</td>
+            <td>{{ d.owner or "—" }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="text-muted">Документов пока нет. Положите PDF в data/raw и запустите пайплайн в разделе «Администрирование».</td></tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const button = document.getElementById("ask");
+const input = document.getElementById("question");
+
+async function ask() {
+    const question = input.value.trim();
+    if (!question) return;
+
+    button.disabled = true;
+    document.getElementById("state").textContent = "Идёт поиск и генерация ответа, это может занять до минуты…";
+    document.getElementById("sources").replaceChildren();
+
+    try {
+        const response = await fetch("/api/ask", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ question }),
+        });
+        const data = await response.json();
+        const answer = document.getElementById("answer");
+        answer.style.display = "";
+        answer.textContent = data.answer || data.error || JSON.stringify(data, null, 2);
+
+        const box = document.getElementById("sources");
+        if (data.sources && data.sources.length) {
+            box.appendChild(document.createTextNode("Источники: "));
+            data.sources.forEach((s, i) => {
+                const link = document.createElement("a");
+                link.href = "/document/" + s.id;
+                link.textContent = `${s.code || ""} ${s.title || ""}`.trim() + (s.status === "утратил силу" ? " (утратил силу)" : "");
+                if (i) box.appendChild(document.createTextNode("; "));
+                box.appendChild(link);
+            });
+        }
+    } catch (error) {
+        document.getElementById("answer").style.display = "";
+        document.getElementById("answer").textContent = "Ошибка запроса: " + error;
+    }
+
+    document.getElementById("state").textContent = "";
+    button.disabled = false;
+}
+
+button.onclick = ask;
+input.addEventListener("keydown", e => { if (e.key === "Enter") ask(); });
+</script>
+{% endblock %}

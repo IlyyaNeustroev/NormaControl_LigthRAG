@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+{% block title %}Администрирование{% endblock %}
+{% block content %}
+<a href="/" class="btn btn-outline-secondary btn-sm mb-3">← К реестру</a>
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h2 class="mb-0">Администрирование</h2>
+    <a href="/admin/eval/" class="btn btn-outline-primary">Оценка RAG</a>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-md-6"><div class="card h-100"><div class="card-body">
+        <h5>Система</h5>
+        <table class="table table-sm mb-0">
+            <tr><th>LLM</th><td>{{ info.llm }}</td></tr>
+            <tr><th>Эмбеддинги</th><td>{{ info.embedding }}</td></tr>
+            <tr><th>Контекст / температура</th><td>{{ info.ctx }}</td></tr>
+            <tr><th>Ollama</th><td>{{ info.ollama }}</td></tr>
+            <tr><th>LightRAG</th><td>{{ info.lightrag }}</td></tr>
+            <tr><th>Python</th><td>{{ info.python }}</td></tr>
+            <tr><th>PostgreSQL</th><td>{{ info.postgres }}</td></tr>
+        </table>
+    </div></div></div>
+
+    <div class="col-md-6"><div class="card h-100"><div class="card-body">
+        <h5>Последний анализ</h5>
+        <table class="table table-sm mb-0">
+            <tr><th>Запуск пайплайна</th><td>{{ last.started_at if last else "ещё не запускался" }}</td></tr>
+            <tr><th>Завершение</th><td>{{ last.finished_at if last else "—" }}</td></tr>
+            <tr><th>Результат</th><td>{{ {"success": "успешно", "failed": "ошибка", "interrupted": "прерван"}.get(last.status, last.status) if last else "—" }}</td></tr>
+            <tr><th>Последнее обновление документа</th><td>{{ last_update or "—" }}</td></tr>
+        </table>
+    </div></div></div>
+</div>
+
+<div class="card mb-3"><div class="card-body">
+    <div class="d-flex align-items-center mb-3">
+        <h5 class="mb-0 me-3">Пайплайн анализа</h5>
+        <button id="run" class="btn btn-primary">Запустить весь пайплайн</button>
+        <span id="message" class="ms-3 text-muted"></span>
+    </div>
+    <table class="table table-sm">
+        <thead><tr><th>#</th><th>Шаг</th><th>Статус</th><th>Время, с</th></tr></thead>
+        <tbody id="steps"></tbody>
+    </table>
+    <pre id="log" class="answer-pre mb-0" style="max-height: 350px; font-size: .8rem;"></pre>
+</div></div>
+
+<div class="card mb-3"><div class="card-body">
+    <h5>История запусков пайплайна</h5>
+    <table class="table table-sm table-striped table-hover mb-2">
+        <thead><tr><th>#</th><th>Старт</th><th>Завершение</th><th>Статус</th><th>Шаги</th></tr></thead>
+        <tbody>
+        {% for h in history %}
+            <tr class="clickable" onclick="showRun({{ h.id }})">
+                <td>{{ h.id }}</td><td>{{ h.started_at }}</td><td>{{ h.finished_at or "—" }}</td>
+                <td>{{ {"success": "успешно", "failed": "ошибка", "interrupted": "прерван", "running": "выполняется"}.get(h.status, h.status) }}</td>
+                <td>{{ h.steps | selectattr("status", "equalto", "success") | list | length }}/{{ h.steps | length }}</td>
+            </tr>
+        {% else %}
+            <tr><td colspan="5" class="text-muted">Запусков ещё не было.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    <div class="text-muted small">Нажмите на строку, чтобы увидеть шаги и лог запуска.</div>
+</div></div>
+
+<div class="card mb-3"><div class="card-body">
+    <h5>Новые файлы в {{ raw_dir }} ({{ new_files | length }})</h5>
+    {% if new_files %}
+    <table class="table table-sm table-striped mb-0">
+        <thead><tr><th>Файл</th><th>Размер, КБ</th><th>Изменён</th></tr></thead>
+        <tbody>{% for f in new_files %}<tr><td>{{ f.name }}</td><td>{{ f.size_kb }}</td><td>{{ f.modified }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% else %}<p class="text-muted mb-0">Новых файлов нет.</p>{% endif %}
+</div></div>
+
+<div class="card mb-3"><div class="card-body">
+    <h5>Документы ({{ documents | length }})</h5>
+    <table class="table table-sm table-striped mb-0">
+        <thead><tr><th>Код</th><th>Файл</th><th>Статус</th><th>OCR</th><th>Индекс</th><th>Анализ</th></tr></thead>
+        <tbody>
+        {% for d in documents %}
+            <tr>
+                <td>{{ d.code or "—" }}</td>
+                <td><a href="/document/{{ d.id }}">{{ d.file_name }}</a></td>
+                <td>{{ d.status }}</td>
+                <td>{{ "✓" if d.markdown else "—" }}{% if d.pages %} ({{ d.ocr_pages or 0 }}/{{ d.pages }}){% endif %}</td>
+                <td>{{ d.indexed_at.strftime("%Y-%m-%d %H:%M") if d.indexed_at else "—" }}</td>
+                <td>{{ d.analyzed_at.strftime("%Y-%m-%d %H:%M") if d.analyzed_at else "—" }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div></div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const LABELS = {
+    pending: ["ожидает", "secondary"], running: ["выполняется", "primary"],
+    success: ["готово", "success"], failed: ["ошибка", "danger"], skipped: ["пропущен", "secondary"],
+};
+const button = document.getElementById("run");
+const message = document.getElementById("message");
+let timer = null, wasRunning = false, pinned = false;
+
+function render(data) {
+    const tbody = document.getElementById("steps");
+    tbody.replaceChildren();
+
+    (data.steps || []).forEach((step, i) => {
+        const [label, color] = LABELS[step.status] || [step.status, "secondary"];
+        const row = document.createElement("tr");
+        [String(i + 1), step.title].forEach(v => { const td = document.createElement("td"); td.textContent = v; row.appendChild(td); });
+        const statusCell = document.createElement("td");
+        const badge = document.createElement("span");
+        badge.className = "badge text-bg-" + color;
+        badge.textContent = label;
+        statusCell.appendChild(badge);
+        row.appendChild(statusCell);
+        const timeCell = document.createElement("td");
+        timeCell.textContent = step.seconds ?? "";
+        row.appendChild(timeCell);
+        tbody.appendChild(row);
+    });
+
+    const log = document.getElementById("log");
+    log.textContent = data.log || "";
+    log.scrollTop = log.scrollHeight;
+
+    const running = data.status === "running";
+    button.disabled = running;
+    message.textContent = running ? "Пайплайн выполняется…" : "";
+
+    if (wasRunning && !running) { clearInterval(timer); timer = null; location.reload(); }
+    wasRunning = running;
+}
+
+async function poll() {
+    if (pinned) return;
+    render(await (await fetch("/admin/status")).json());
+}
+
+async function showRun(id) {
+    pinned = true;
+    render(await (await fetch("/admin/run/" + id)).json());
+    window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+button.onclick = async () => {
+    if (!confirm("Запустить весь пайплайн? Индексация LightRAG на RTX 3050 может занять несколько часов.")) return;
+    pinned = false;
+    button.disabled = true;
+    const response = await fetch("/admin/run", { method: "POST" });
+    if (!response.ok) { message.textContent = (await response.json()).error || "Ошибка запуска"; return; }
+    wasRunning = true;
+    timer = setInterval(poll, 3000);
+    poll();
+};
+
+poll().then(() => { if (wasRunning && !timer) timer = setInterval(poll, 3000); });
+</script>
+{% endblock %}

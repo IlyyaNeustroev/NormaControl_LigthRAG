@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Процессы{% endblock %}
+{% block content %}
+<a href="/" class="btn btn-outline-secondary btn-sm mb-3">← К реестру</a>
+<h2 class="mb-3">Шаги процессов</h2>
+<table class="table table-striped">
+    <thead><tr><th>Процесс</th><th>Шаг</th><th>Исполнитель</th><th>Вход</th><th>Выход</th></tr></thead>
+    <tbody>
+        {% for r in steps %}
+        <tr>
+                <td>{{ r.process_name }}</td>
+                <td>{{ r.name }}</td>
+                <td>{{ r.performer }}</td>
+                <td>{{ r.input_data }}</td>
+                <td>{{ r.output_data }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="text-muted">Данных пока нет. Запустите пайплайн в разделе «Администрирование».</td></tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}

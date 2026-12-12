@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}{{ document.code or document.file_name }}{% endblock %}
+{% block content %}
+<a href="/" class="btn btn-outline-secondary btn-sm mb-3">← К реестру</a>
+
+<div class="card mb-4"><div class="card-body">
+    <h2 class="mb-3">{{ document.title or document.file_name }}</h2>
+    <table class="table table-sm mb-0">
+        <tr><th style="width: 220px;">Код</th><td>{{ document.code or "—" }}</td></tr>
+        <tr><th>Статус</th><td>
+            <span class="badge text-bg-{{ 'danger' if document.status == 'утратил силу' else 'success' }}">{{ document.status or "—" }}</span>
+        </td></tr>
+        <tr><th>Тип</th><td>{{ document.document_type or "—" }}</td></tr>
+        <tr><th>Владелец</th><td>{{ document.owner or "—" }}</td></tr>
+        <tr><th>Приказ ввода</th><td>{{ document.approving_order or "—" }}</td></tr>
+        <tr><th>Дата ввода</th><td>{{ document.effective_date.strftime("%d.%m.%Y") if document.effective_date else "—" }}</td></tr>
+        <tr><th>Файл</th><td>{{ document.file_name }}{% if document.pages %} ({{ document.pages }} стр., OCR: {{ document.ocr_pages or 0 }}){% endif %}</td></tr>
+        {% if replaces %}
+        <tr><th>Заменяет</th><td>
+            {% for target, code in replaces %}{% if target %}<a href="/document/{{ target.id }}">{{ target.code }} {{ target.title }}</a>{% else %}{{ code }} (нет в корпусе){% endif %}{% if not loop.last %}; {% endif %}{% endfor %}
+        </td></tr>
+        {% endif %}
+        {% if replaced_by %}
+        <tr><th>Заменён документом</th><td>
+            {% for d in replaced_by %}<a href="/document/{{ d.id }}">{{ d.code }} {{ d.title }}</a>{% if not loop.last %}; {% endif %}{% endfor %}
+        </td></tr>
+        {% endif %}
+        {% if references %}
+        <tr><th>Ссылается на</th><td>
+            {% for d in references %}<a href="/document/{{ d.id }}">{{ d.code }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+        </td></tr>
+        {% endif %}
+    </table>
+</div></div>
+
+<div class="card mb-4"><div class="card-body">
+    <h4>Чек-лист полноты</h4>
+    {% if checklist %}
+    <table class="table table-sm table-striped mb-0">
+        <thead><tr><th>Критерий</th><th>Оценка</th><th>Подтверждение</th><th>Рекомендация</th></tr></thead>
+        <tbody>
+        {% for name in criteria %}
+            {% set item = checklist.get(name) %}
+            <tr>
+                <td>{{ name | capitalize }}</td>
+                {% if item %}
+                <td><span class="badge text-bg-{{ {'green': 'success', 'yellow': 'warning', 'red': 'danger'}.get(item.status, 'secondary') }}">{{ item.status }}</span></td>
+                <td>{{ item.evidence or "" }}</td>
+                <td>{{ item.recommendation or "" }}</td>
+                {% else %}<td colspan="3" class="text-muted">нет данных</td>{% endif %}
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p class="text-muted mb-0">Чек-лист ещё не построен.</p>
+    {% endif %}
+</div></div>
+
+<div class="card mb-4"><div class="card-body">
+    <h4>Находки</h4>
+    {% if findings %}
+    <table class="table table-sm table-striped mb-0">
+        <thead><tr><th>Тип</th><th>Риск</th><th>Описание</th><th>Рекомендация</th></tr></thead>
+        <tbody>
+        {% for f in findings %}
+            <tr>
+                <td>{{ f.finding_type }}</td>
+                <td>{{ f.severity }}</td>
+                <td>{{ f.description or f.title }}</td>
+                <td>{{ f.recommendation }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p class="text-muted mb-0">Находок нет.</p>
+    {% endif %}
+</div></div>
+{% endblock %}

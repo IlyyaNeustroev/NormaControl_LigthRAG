@@ -1,0 +1,202 @@
+{% extends "base.html" %}
+{% block title %}Оценка RAG{% endblock %}
+{% block content %}
+<a href="/" class="btn btn-outline-secondary btn-sm mb-3">← К реестру</a>
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h2 class="mb-0">Оценка качества RAG</h2>
+    <a href="/admin/" class="btn btn-outline-secondary">Администрирование</a>
+</div>
+
+<div class="card mb-3"><div class="card-body">
+    <h5>Запуск оценки</h5>
+    <p class="text-muted small mb-2">
+        Эталонный набор: 10 вопросов с разметкой доказательств. Метка конфигурации — подпись запуска в таблице
+        (например, размер чанка или режим запроса); она должна соответствовать текущему индексу.
+    </p>
+    <div class="row g-2 align-items-end">
+        <div class="col-md-3">
+            <label class="form-label mb-0" for="config">Метка конфигурации</label>
+            <input id="config" class="form-control" value="{{ default_label }}">
+        </div>
+        <div class="col-md-1">
+            <label class="form-label mb-0" for="topk">top-k</label>
+            <input id="topk" type="number" min="1" max="20" value="5" class="form-control">
+        </div>
+        <div class="col-md-4">
+            <div class="form-check">
+                <input id="judge" type="checkbox" class="form-check-input" checked>
+                <label class="form-check-label" for="judge">LLM-as-a-Judge (оценка ответов той же моделью)</label>
+            </div>
+        </div>
+        <div class="col-md-4"><button id="run" class="btn btn-primary">Запустить оценку</button></div>
+    </div>
+    <div class="progress mt-3" style="height: 20px; display: none;" id="progress-wrap">
+        <div id="progress" class="progress-bar" style="width: 0%">0%</div>
+    </div>
+    <div id="message" class="mt-2 text-muted"></div>
+</div></div>
+
+<div class="card mb-3"><div class="card-body">
+    <h5>Запуски и сравнение конфигураций</h5>
+    <div class="table-responsive">
+    <table class="table table-sm table-striped mb-0">
+        <thead><tr>
+            <th>#</th><th>Конфиг.</th><th>Старт</th><th>Статус</th>
+            <th>R@5</th><th>P@5</th><th>MRR</th><th>nDCG</th><th>Hit</th><th>FactCov</th>
+            <th>Corr</th><th>Compl</th><th>Faith</th><th>Rel</th><th>Unsup</th><th>Abst</th>
+        </tr></thead>
+        <tbody id="runs"></tbody>
+    </table>
+    </div>
+</div></div>
+
+<div class="card mb-3" id="detail-card" style="display: none;"><div class="card-body">
+    <h5 id="detail-title"></h5>
+    <div class="row g-2 mb-3" id="metrics"></div>
+    <div class="table-responsive">
+    <table class="table table-sm table-striped">
+        <thead><tr>
+            <th>Q</th><th>Вопрос</th><th>Сложн.</th><th>R@5</th><th>P@5</th><th>MRR</th><th>nDCG</th><th>Hit</th>
+            <th>FactCov</th><th>Corr</th><th>Compl</th><th>Faith</th><th>Rel</th><th>Unsup</th><th>Время, с</th>
+        </tr></thead>
+        <tbody id="questions"></tbody>
+    </table>
+    </div>
+    <div id="details"></div>
+</div></div>
+{% endblock %}
+
+{% block scripts %}
+<style>
+    .metric-card { text-align: center; padding: .5rem; }
+    .metric-card .value { font-size: 1.5rem; font-weight: 600; }
+    .metric-card .label { font-size: .8rem; color: #555; }
+    .chunk { border-left: 4px solid #ccc; padding: .25rem .75rem; margin-bottom: .5rem; font-size: .85rem; }
+    .chunk.g2 { border-color: #198754; }
+    .chunk.g1 { border-color: #ffc107; }
+</style>
+<script>
+const $ = id => document.getElementById(id);
+let selectedRun = null, timer = null;
+const fmt = (v, d = 2) => (v === null || v === undefined) ? "—" : Number(v).toFixed(d);
+const STATUS = { running: "выполняется", finished: "завершён", failed: "ошибка", interrupted: "прерван" };
+
+function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text !== undefined && text !== null) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+}
+const addCells = (row, values) => values.forEach(v => row.appendChild(el("td", v)));
+
+async function loadRuns() {
+    const runs = await (await fetch("/admin/eval/api/runs")).json();
+    const tbody = $("runs");
+    tbody.replaceChildren();
+
+    runs.forEach(run => {
+        const s = run.summary || {};
+        const row = el("tr", null, "clickable" + (run.id === selectedRun ? " table-active" : ""));
+        const status = run.status === "running" ? `${STATUS.running} ${run.progress}/${run.total}` : (STATUS[run.status] || run.status);
+        addCells(row, [run.id, run.config_id, run.started_at, status,
+            fmt(s.recall_at_5), fmt(s.precision_at_5), fmt(s.mrr_at_5), fmt(s.ndcg_at_5), fmt(s.hit_at_5), fmt(s.fact_coverage),
+            fmt(s.correctness, 1), fmt(s.completeness, 1), fmt(s.faithfulness, 1), fmt(s.relevance, 1),
+            fmt(s.unsupported_claims_avg, 1), fmt(s.abstention_accuracy, 1)]);
+        row.onclick = () => { selectedRun = run.id; loadDetail(); loadRuns(); };
+        tbody.appendChild(row);
+    });
+
+    const active = runs.find(r => r.status === "running");
+    $("run").disabled = !!active;
+    $("progress-wrap").style.display = active ? "" : "none";
+
+    if (active) {
+        const pct = active.total ? Math.round(100 * active.progress / active.total) : 0;
+        $("progress").style.width = pct + "%";
+        $("progress").textContent = `${pct}% (${active.progress}/${active.total})`;
+        if (!selectedRun) { selectedRun = active.id; loadDetail(); }
+        if (!timer) timer = setInterval(() => { loadRuns(); if (selectedRun) loadDetail(); }, 4000);
+    } else if (timer) {
+        clearInterval(timer); timer = null;
+        if (selectedRun) loadDetail();
+    }
+}
+
+function metricCard(label, value) {
+    const col = el("div", null, "col-6 col-md-2");
+    const card = el("div", null, "card metric-card");
+    card.appendChild(el("div", value, "value"));
+    card.appendChild(el("div", label, "label"));
+    col.appendChild(card);
+    return col;
+}
+
+async function loadDetail() {
+    if (!selectedRun) return;
+    const data = await (await fetch("/admin/eval/api/run/" + selectedRun)).json();
+    if (data.error) return;
+    const run = data.run, s = run.summary || {};
+
+    $("detail-card").style.display = "";
+    $("detail-title").textContent = `Запуск #${run.id}, конфигурация ${run.config_id}, LLM: ${run.llm_model}` + (run.use_judge ? ", с судьёй" : ", без судьи");
+
+    const box = $("metrics");
+    box.replaceChildren();
+    [["Recall@5", fmt(s.recall_at_5)], ["Precision@5", fmt(s.precision_at_5)], ["MRR@5", fmt(s.mrr_at_5)],
+     ["nDCG@5", fmt(s.ndcg_at_5)], ["HitRate@5", fmt(s.hit_at_5)], ["Fact Coverage", fmt(s.fact_coverage)],
+     ["Correctness (0–4)", fmt(s.correctness, 1)], ["Completeness (0–4)", fmt(s.completeness, 1)],
+     ["Faithfulness (0–4)", fmt(s.faithfulness, 1)], ["Relevance (0–4)", fmt(s.relevance, 1)],
+     ["Unsupported claims", s.unsupported_claims_total ?? "—"], ["Abstention (Q10)", fmt(s.abstention_accuracy, 1)],
+    ].forEach(([l, v]) => box.appendChild(metricCard(l, v)));
+
+    const tbody = $("questions"), details = $("details");
+    tbody.replaceChildren(); details.replaceChildren();
+
+    data.results.forEach(r => {
+        const m = r.retrieval || {}, j = r.judge || {};
+        const row = el("tr");
+        addCells(row, [r.question_id, r.title, r.difficulty, fmt(m.recall), fmt(m.precision), fmt(m.mrr), fmt(m.ndcg), fmt(m.hit),
+            fmt(j.fact_coverage), fmt(j.correctness, 0), fmt(j.completeness, 0), fmt(j.faithfulness, 0), fmt(j.relevance, 0),
+            j.unsupported_claims ? j.unsupported_claims.length : "—", r.seconds]);
+        if (r.error) row.classList.add("table-danger");
+        tbody.appendChild(row);
+
+        const block = el("details", null, "mb-2");
+        block.appendChild(el("summary", `${r.question_id}. ${r.title}${r.error ? " — ошибка" : ""}`));
+        block.appendChild(el("p", r.question, "mt-2 mb-1 fw-semibold"));
+        if (r.error) block.appendChild(el("div", r.error, "text-danger mb-2"));
+        block.appendChild(el("div", "Ответ модели", "small text-muted"));
+        block.appendChild(el("pre", r.answer || "(пусто)", "answer-pre"));
+        if (j.fact_results && j.fact_results.length)
+            block.appendChild(el("div", "Факты: " + j.fact_results.map(f => `${f.fact_id}: ${f.status}`).join("; "), "small mb-1"));
+        if (j.unsupported_claims && j.unsupported_claims.length)
+            block.appendChild(el("div", "Неподтверждённые утверждения: " + j.unsupported_claims.join(" | "), "small text-danger mb-1"));
+        if (j.notes) block.appendChild(el("div", "Комментарий судьи: " + j.notes, "small mb-2"));
+        block.appendChild(el("div", "Найденные чанки (зелёный — ключевое доказательство, жёлтый — поддерживающий контекст)", "small text-muted"));
+        (r.contexts || []).forEach((c, i) => {
+            const flag = (m.chunk_flags || [])[i] || { grade: 0, evidence: [] };
+            const chunk = el("div", null, "chunk g" + flag.grade);
+            chunk.appendChild(el("div", `#${i + 1} · ${c.source || "источник не указан"}` + (flag.evidence.length ? ` · ${flag.evidence.join(", ")}` : ""), "fw-semibold"));
+            chunk.appendChild(el("div", c.text));
+            block.appendChild(chunk);
+        });
+        details.appendChild(block);
+    });
+}
+
+$("run").onclick = async () => {
+    $("run").disabled = true;
+    const response = await fetch("/admin/eval/run", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ config_id: $("config").value, top_k: Number($("topk").value), use_judge: $("judge").checked }),
+    });
+    const data = await response.json();
+    $("message").textContent = response.ok ? "Оценка запущена" : (data.error || "Ошибка запуска");
+    if (response.ok) selectedRun = data.run_id;
+    await loadRuns();
+    if (selectedRun) loadDetail();
+};
+
+loadRuns();
+</script>
+{% endblock %}
